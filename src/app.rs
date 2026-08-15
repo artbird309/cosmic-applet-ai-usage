@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: MIT
+
+use std::time::Duration;
+
+use cosmic::Theme;
+use cosmic::app;
+use cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup;
+use cosmic::iced::window::Id;
+use cosmic::iced::{Alignment, Border, Color, Length, Subscription};
+use cosmic::prelude::*;
+use cosmic::widget::{self, container};
+use cosmic::surface;
+
+use crate::model::{Entry, Failure, Metric, Report, Section, Severity};
+use crate::usagebar;
+
+const ICON_SVG: &[u8] = include_bytes!("../resources/ai-usage-symbolic.svg");
+
+/// ai-usagebar caches responses for 60s and recommends a 300s poll for Waybar
+/// to stay clear of vendor rate limits; match that by default.
+const DEFAULT_INTERVAL_SECS: u64 = 300;
+const MIN_INTERVAL_SECS: u64 = 60;
+
+fn refresh_interval() -> Duration {
+    let secs = std::env::var("AI_USAGE_APPLET_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_INTERVAL_SECS)
+        .max(MIN_INTERVAL_SECS);
+    Duration::from_secs(secs)
+}
+
+#[derive(Default)]
+pub struct AppModel {
+    core: cosmic::Core,
+    popup: Option<Id>,
+    report: Option<Report>,
+    /// Set when the whole CLI call failed, as opposed to a single vendor.
+    error: Option<String>,
+    loading: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    TogglePopup,
+    PopupClosed(Id),
+    Refresh,
+    Fetched(Result<Report, String>),
+    OpenTui,
+}
+
+impl AppModel {
+    fn fetch(&mut self) -> app::Task<Message> {
+        self.loading = true;
+        cosmic::Task::perform(usagebar::fetch(), |result| {
+            cosmic::action::Action::App(Message::Fetched(result))
+        })
+    }
+
+    /// Compact panel string plus its color, e.g. "14% · 4h 53m".
+    fn panel_summary(&self) -> Option<(String, Severity)> {
+        self.report.as_ref()?.panel_entry()?.panel_summary()
+    }
+}
+
+/// A severity-colored progress bar built from two proportional containers.
+///
+/// `FillPortion(0)` is degenerate in iced, so each side is pushed only when it
+/// actually has width.
+fn meter<'a>(percent: f32, color: Color) -> Element<'a, Message> {
+    const HEIGHT: f32 = 6.0;
+    const RADIUS: f32 = 3.0;
+
+    let pct = percent.clamp(0.0, 100.0).round() as u16;
+    let empty = 100u16.saturating_sub(pct);
+
+    let fill_style = move |_t: &Theme| container::Style {
+        background: Some(color.into()),
+        border: Border {
+            radius: RADIUS.into(),
+            ..Default::default()
+        },
+        ..container::Style::default()
+    };
+    let track_style = move |_t: &Theme| container::Style {
+        background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.10).into()),
+        border: Border {
+            radius: RADIUS.into(),
+            ..Default::default()
+        },
+        ..container::Style::default()
+    };
+
+    let mut bar = widget::Row::new().height(Length::Fixed(HEIGHT)).spacing(0);
+    if pct > 0 {
+        bar = bar.push(
+            widget::container(widget::space())
+                .width(Length::FillPortion(pct))
+                .height(Length::Fixed(HEIGHT))
+                .class(cosmic::theme::Container::custom(fill_style)),
+        );
+    }
+    if empty > 0 {
+        bar = bar.push(
+            widget::container(widget::space())
+                .width(Length::FillPortion(empty))
+                .height(Length::Fixed(HEIGHT))
+                .class(cosmic::theme::Container::custom(track_style)),
+        );
+    }
+
+    widget::container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(HEIGHT))
+        .into()
+}
+
+fn metric_view<'a>(metric: &Metric) -> Element<'a, Message> {
+    let color = metric.severity().color();
+
+    let header = widget::Row::new()
+        .push(widget::text::body(metric.label.clone()))
+        .push(widget::space().width(Length::Fill))
+        .push(widget::text::body(metric.value.clone()).class(cosmic::theme::Text::Color(color)))
+        .align_y(Alignment::Center);
+
+    let mut column = widget::Column::new()
+        .push(header)
+        .push(meter(metric.percent, color))
+        .spacing(6);
+
+    if let Some(detail) = metric.detail.as_deref() {
+        column = column.push(widget::text::caption(detail.to_string()));
+    }
+
+    column.into()
+}
+
+/// A `text` row: a label and a plain value, e.g. "Balance    $12.34".
+fn text_view<'a>(label: &str, value: &str) -> Element<'a, Message> {
+    widget::Row::new()
+        .push(widget::text::body(label.to_string()))
+        .push(widget::space().width(Length::Fill))
+        .push(widget::text::body(value.to_string()))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// A `block` row: a label over free-text lines.
+fn block_view<'a>(label: &str, body: &[String]) -> Element<'a, Message> {
+    let mut column = widget::Column::new().spacing(2);
+    if !label.is_empty() {
+        column = column.push(widget::text::body(label.to_string()));
+    }
+    for line in body {
+        column = column.push(widget::text::caption(line.clone()));
+    }
+    column.into()
+}
+
+fn entry_view<'a>(entry: &Entry) -> Element<'a, Message> {
+    let mut title = widget::Row::new()
+        .push(widget::text::heading(entry.title().to_string()))
+        .align_y(Alignment::Center)
+        .spacing(6);
+
+    if let Some(plan) = entry.plan.as_deref() {
+        title = title
+            .push(widget::space().width(Length::Fill))
+            .push(widget::text::caption(plan.to_string()));
+    }
+    if entry.stale {
+        title = title.push(widget::text::caption("stale"));
+    }
+
+    let mut column = widget::Column::new().push(title).spacing(10);
+
+    // `rows()` is the lossless section list, so balance and free-text rows are
+    // rendered instead of being dropped along with everything that is not a
+    // gauge.
+    for section in entry.rows() {
+        column = match section {
+            Section::Metric { metric } => column.push(metric_view(&metric)),
+            Section::Text { label, value } => column.push(text_view(&label, &value)),
+            Section::Block { label, body } => column.push(block_view(&label, &body)),
+            // Spacing is already uniform; an explicit spacer would double it.
+            Section::Spacer | Section::Unknown => column,
+        };
+    }
+
+    column.into()
+}
+
+impl cosmic::Application for AppModel {
+    type Executor = cosmic::executor::Default;
+    type Flags = ();
+    type Message = Message;
+
+    const APP_ID: &'static str = "dev.sieben.CosmicAppletAiUsage";
+
+    fn core(&self) -> &cosmic::Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut cosmic::Core {
+        &mut self.core
+    }
+
+    fn init(core: cosmic::Core, _flags: Self::Flags) -> (Self, app::Task<Message>) {
+        let mut app = AppModel {
+            core,
+            ..Default::default()
+        };
+        let task = app.fetch();
+        (app, task)
+    }
+
+    fn on_close_requested(&self, id: Id) -> Option<Message> {
+        Some(Message::PopupClosed(id))
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let icon = widget::icon(widget::icon::from_svg_bytes(ICON_SVG).symbolic(true))
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0));
+
+        let mut row = widget::Row::new()
+            .push(icon)
+            .align_y(Alignment::Center)
+            .spacing(6);
+
+        if let Some((text, severity)) = self.panel_summary() {
+            let color = severity.color();
+            row = row.push(
+                widget::text(text)
+                    .size(14.0)
+                    .class(cosmic::theme::Text::Color(color)),
+            );
+        } else if self.error.is_some() {
+            row = row.push(widget::text("!").size(14.0));
+        }
+
+        let content = widget::container(row)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .padding([0, 4]);
+
+        widget::button::custom(self.core.applet.autosize_window(content))
+            .on_press(Message::TogglePopup)
+            .class(cosmic::theme::Button::AppletIcon)
+            .into()
+    }
+
+    fn view_window(&self, _id: Id) -> Element<'_, Message> {
+        let mut content = widget::Column::new().spacing(16).padding(16);
+
+        match (&self.report, &self.error) {
+            (_, Some(error)) => {
+                content = content
+                    .push(widget::text::heading("ai-usagebar unavailable"))
+                    .push(widget::text::body(error.clone()));
+            }
+            (Some(report), None) => {
+                let mut any = false;
+                for entry in report.ready() {
+                    content = content.push(entry_view(entry));
+                    any = true;
+                }
+
+                if !any {
+                    content = content.push(widget::text::body(
+                        "No vendor returned usage data. Check your credentials \
+                         in ~/.config/ai-usagebar/config.toml.",
+                    ));
+                }
+
+                // A vendor you never set up is the normal case and gets one
+                // quiet line. A vendor that is set up and failing is worth
+                // reading, so it keeps its message.
+                let mut unconfigured: Vec<&str> = Vec::new();
+                for entry in report.failed() {
+                    match entry.failure() {
+                        Failure::NotConfigured => unconfigured.push(entry.title()),
+                        Failure::Broken(error) => {
+                            content = content.push(
+                                widget::Column::new()
+                                    .push(widget::text::heading(entry.title().to_string()))
+                                    .push(
+                                        widget::text::caption(error.to_string())
+                                            .class(cosmic::theme::Text::Color(
+                                                Severity::Critical.color(),
+                                            )),
+                                    )
+                                    .spacing(4),
+                            );
+                        }
+                    }
+                }
+
+                if !unconfigured.is_empty() {
+                    content = content.push(widget::text::caption(format!(
+                        "Not configured: {}",
+                        unconfigured.join(", ")
+                    )));
+                }
+            }
+            (None, None) => {
+                content = content.push(widget::text::body("Loading…"));
+            }
+        }
+
+        let actions = widget::Row::new()
+            .push(
+                widget::button::standard(if self.loading { "Refreshing…" } else { "Refresh" })
+                    .on_press_maybe((!self.loading).then_some(Message::Refresh))
+                    .width(Length::Fill),
+            )
+            .push(
+                widget::button::suggested("Open TUI")
+                    .on_press(Message::OpenTui)
+                    .width(Length::Fill),
+            )
+            .spacing(8);
+
+        content = content.push(actions);
+
+        self.core.applet.popup_container(content).into()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        struct RefreshTick;
+
+        Subscription::run_with(std::any::TypeId::of::<RefreshTick>(), |_| {
+            cosmic::iced::stream::channel::<Message>(1, async |mut channel| {
+                use cosmic::iced::futures::SinkExt;
+                let interval = refresh_interval();
+                loop {
+                    tokio::time::sleep(interval).await;
+                    _ = channel.send(Message::Refresh).await;
+                }
+            })
+        })
+    }
+
+    fn update(&mut self, message: Message) -> app::Task<Message> {
+        match message {
+            Message::Refresh => {
+                if !self.loading {
+                    return self.fetch();
+                }
+            }
+            Message::Fetched(result) => {
+                self.loading = false;
+                match result {
+                    Ok(report) => {
+                        self.report = Some(report);
+                        self.error = None;
+                    }
+                    // Keep the last good report on screen; a transient network
+                    // failure should not blank the panel.
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            Message::OpenTui => {
+                usagebar::open_tui();
+                if let Some(p) = self.popup.take() {
+                    return destroy_popup(p);
+                }
+            }
+            Message::TogglePopup => {
+                if let Some(p) = self.popup.take() {
+                    return destroy_popup(p);
+                }
+
+                // Opening the popup is the natural moment to show fresh
+                // numbers; the CLI's own 60s cache absorbs the extra call.
+                let refresh = self.fetch();
+                let open = surface::surface_task(surface::action::app_popup(
+                    |_| Default::default(),
+                    |app: &mut Self| {
+                        let new_id = Id::unique();
+                        app.popup = Some(new_id);
+
+                        let mut popup_settings = app.core.applet.get_popup_settings(
+                            app.core.main_window_id().unwrap(),
+                            new_id,
+                            None,
+                            None,
+                            None,
+                        );
+                        popup_settings.positioner.size_limits = cosmic::iced::Limits::NONE
+                            .max_width(400.0)
+                            .min_width(320.0)
+                            .min_height(120.0)
+                            .max_height(600.0);
+                        popup_settings
+                    },
+                    None,
+                ));
+
+                return cosmic::Task::batch([open, refresh]);
+            }
+            Message::PopupClosed(id) => {
+                if self.popup.as_ref() == Some(&id) {
+                    self.popup = None;
+                }
+            }
+        }
+        cosmic::Task::none()
+    }
+
+    fn style(&self) -> Option<cosmic::iced::theme::Style> {
+        Some(cosmic::applet::style())
+    }
+}

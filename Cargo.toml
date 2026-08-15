@@ -1,0 +1,25 @@
+[package]
+name = "cosmic-applet-ai-usage"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "AI coding assistant quota/usage applet for the COSMIC™ desktop"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time", "process"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+# Pinned to the exact revision pop-os/cosmic-applets ships for COSMIC 1.0.0
+# (libcosmic 1.0.0). libcosmic has no release tags and its master branch moves
+# the applet/popup API, so an unpinned dependency breaks without warning.
+rev = "511384f6206527cf87369da67a9164831afbabef"
+default-features = false
+features = ["applet", "applet-token", "multi-window", "tokio", "wayland", "winit"]
+
+[profile.release]
+lto = "thin"
+opt-level = 3
+strip = true

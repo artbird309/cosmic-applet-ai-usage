@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=AI Usage
+Comment=Quota and usage for AI coding assistants
+Type=Application
+Exec=cosmic-applet-ai-usage
+Icon=dev.sieben.CosmicAppletAiUsage-symbolic
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Iced;AI;usage;quota;claude;codex;
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto
