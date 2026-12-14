@@ -13,6 +13,10 @@ Omarchy/Waybar and the macOS menu bar, none of which the COSMIC panel can
 load. Its CLI is desktop-independent, so this applet uses it as the data
 source and only does the drawing.
 
+![The fork in the COSMIC panel with vendor chips: the gauge icon, then the Claude logo at 32% and the Grok logo at 0%, separated by thin dividers, with show_reset off and text_color set to theme](screenshots/panel-chips.png)
+
+With no settings it shows upstream's single gauge:
+
 ![The applet in the COSMIC panel with the default single gauge, showing 73% of the Claude session window used and 4h 13m until it resets](screenshots/panel.png)
 
 It changes nothing on the ai-usagebar side: it runs `ai-usagebar usage --json`
