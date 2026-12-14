@@ -68,8 +68,10 @@ pub async fn fetch() -> Result<Report, String> {
 pub fn open_tui() {
     let tui = resolve("ai-usagebar-tui");
 
-    // cosmic-term is the COSMIC default; fall back through common terminals.
-    let terminals: [(&str, &[&str]); 4] = [
+    // Ghostty first, then cosmic-term (the COSMIC default) and other common
+    // terminals.
+    let terminals: [(&str, &[&str]); 5] = [
+        ("ghostty", &["-e"]),
         ("cosmic-term", &["-e"]),
         ("alacritty", &["-e"]),
         ("foot", &["-e"]),
