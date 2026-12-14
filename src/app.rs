@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use cosmic::Theme;
 use cosmic::app;
+use cosmic::applet::Size;
+use cosmic::applet::cosmic_panel_config::PanelSize;
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_popup;
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Border, Color, Length, Subscription};
@@ -220,34 +222,79 @@ impl cosmic::Application for AppModel {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let icon = widget::icon(widget::icon::from_svg_bytes(ICON_SVG).symbolic(true))
-            .width(Length::Fixed(16.0))
-            .height(Length::Fixed(16.0));
+        // Sizes come from the panel's size setting, the same way COSMIC's own
+        // battery applet does it (pop-os/cosmic-applets c0fca14), so the applet
+        // scales with the panel and fits vertical panels.
+        let applet = &self.core.applet;
+        let horizontal = applet.is_horizontal();
+        let (icon_size, icon_height) = applet.suggested_size(true);
+        let (padding_major, padding_minor) = applet.suggested_padding(true);
 
-        let mut row = widget::Row::new()
-            .push(icon)
-            .align_y(Alignment::Center)
-            .spacing(6);
+        let icon = |svg: &'static [u8]| -> Element<'_, Message> {
+            widget::icon(widget::icon::from_svg_bytes(svg).symbolic(true))
+                .size(icon_size)
+                .into()
+        };
+        let text = |value: String, color: Option<Color>| -> Element<'_, Message> {
+            let t = if horizontal {
+                applet.text(value)
+            } else {
+                // One step smaller than applet.text() and one icon wide.
+                match &applet.size {
+                    Size::Hardcoded(_) => widget::text(value),
+                    Size::PanelSize(PanelSize::XS) => widget::text::caption(value),
+                    Size::PanelSize(PanelSize::S) => widget::text::body(value),
+                    Size::PanelSize(PanelSize::M) => widget::text::title4(value),
+                    Size::PanelSize(PanelSize::L) => widget::text::title3(value),
+                    Size::PanelSize(PanelSize::XL | PanelSize::Custom(_)) => {
+                        widget::text::title2(value)
+                    }
+                }
+                .width(Length::Fixed(f32::from(icon_size)))
+            }
+            .font(cosmic::font::default())
+            .height(Length::Fixed(f32::from(icon_height)))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+            match color {
+                Some(c) => t.class(cosmic::theme::Text::Color(c)).into(),
+                None => t.into(),
+            }
+        };
 
-        if let Some((text, severity)) = self.panel_summary() {
-            let color = severity.color();
-            row = row.push(
-                widget::text(text)
-                    .size(14.0)
-                    .class(cosmic::theme::Text::Color(color)),
-            );
+        let mut children: Vec<Element<'_, Message>> = vec![icon(ICON_SVG)];
+        if let Some((value, severity)) = self.panel_summary() {
+            children.push(text(value, Some(severity.color())));
         } else if self.error.is_some() {
-            row = row.push(widget::text("!").size(14.0));
+            children.push(text("!".into(), None));
         }
 
-        let content = widget::container(row)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .padding([0, 4]);
+        let content: Element<'_, Message> = if horizontal {
+            widget::Row::with_children(children)
+                .spacing(padding_minor)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            widget::Column::with_children(children)
+                .spacing(padding_minor)
+                .align_x(Alignment::Center)
+                .into()
+        };
+        let (pad_x, pad_y) = if horizontal {
+            (padding_major, padding_minor)
+        } else {
+            (padding_minor, padding_major)
+        };
 
-        widget::button::custom(self.core.applet.autosize_window(content))
-            .on_press(Message::TogglePopup)
-            .class(cosmic::theme::Button::AppletIcon)
+        // The padded button goes inside the autosize wrapper (as in the battery
+        // and time applets), so the window grows to fit the padding too.
+        applet
+            .autosize_window(
+                widget::button::custom(content)
+                    .padding([pad_y, pad_x])
+                    .on_press(Message::TogglePopup)
+                    .class(cosmic::theme::Button::AppletIcon),
+            )
             .into()
     }
 
