@@ -12,12 +12,19 @@ tokio = { version = "1", features = ["time", "process"] }
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic"
-# Pinned to the exact revision pop-os/cosmic-applets ships for COSMIC 1.0.0
-# (libcosmic 1.0.0). libcosmic has no release tags and its master branch moves
-# the applet/popup API, so an unpinned dependency breaks without warning.
-rev = "511384f6206527cf87369da67a9164831afbabef"
+# No `rev` here on purpose, the same as pop-os/cosmic-applets: cosmic-panel and
+# cosmic-settings-daemon also name libcosmic by its bare URL, and a `rev` would
+# make Cargo build a second libcosmic tree. The exact revision lives in
+# Cargo.lock instead: be7937d, what cosmic-applets c0fca14 (COSMIC 1.12) locks.
+# Moving it is a deliberate step per COSMIC release; see the README.
 default-features = false
-features = ["applet", "applet-token", "multi-window", "tokio", "wayland", "winit"]
+# Same feature set as pop-os/cosmic-applets.
+features = ["applet", "applet-token", "dbus-config", "multi-window", "tokio", "wayland", "winit"]
+
+# Same pin as pop-os/cosmic-applets c0fca14.
+[patch."https://github.com/pop-os/cosmic-protocols"]
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
+cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols//", rev = "c0cff4d" }
 
 [profile.release]
 lto = "thin"

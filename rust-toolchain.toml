@@ -1,4 +1,4 @@
-# libcosmic 1.0.0 requires rustc 1.93; Fedora 41 only packages 1.91.
-# Matches pop-os/cosmic-applets.
+# Same channel as pop-os/cosmic-applets c0fca14 (COSMIC 1.12). libcosmic itself
+# declares rust-version 1.93, so any rustc 1.93 or newer builds this.
 [toolchain]
-channel = "1.93"
+channel = "1.95"
