@@ -2,6 +2,7 @@
 
 mod app;
 mod model;
+mod settings;
 mod usagebar;
 
 fn main() -> cosmic::iced::Result {

@@ -14,9 +14,18 @@ use cosmic::surface;
 use cosmic::widget::{self, container};
 
 use crate::model::{Entry, Failure, Metric, Report, Section, Severity};
+use crate::settings::{self, Settings, TextColor};
 use crate::usagebar;
 
 const ICON_SVG: &[u8] = include_bytes!("../resources/ai-usage-symbolic.svg");
+
+/// The color for a value, or None for the panel's own text color.
+fn value_color(severity: Severity, mode: TextColor) -> Option<Color> {
+    match (mode, severity) {
+        (TextColor::Theme, Severity::Low) => None,
+        _ => Some(severity.color()),
+    }
+}
 
 /// ai-usagebar caches responses for 60s and recommends a 300s poll for Waybar
 /// to stay clear of vendor rate limits; match that by default.
@@ -40,6 +49,8 @@ pub struct AppModel {
     /// Set when the whole CLI call failed, as opposed to a single vendor.
     error: Option<String>,
     loading: bool,
+    /// Loaded at startup, then kept current by `watch_config`.
+    settings: Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +60,7 @@ pub enum Message {
     Refresh,
     Fetched(Result<Report, String>),
     OpenTui,
+    SettingsChanged(Settings),
 }
 
 impl AppModel {
@@ -211,6 +223,7 @@ impl cosmic::Application for AppModel {
     fn init(core: cosmic::Core, _flags: Self::Flags) -> (Self, app::Task<Message>) {
         let mut app = AppModel {
             core,
+            settings: Settings::load(Self::APP_ID),
             ..Default::default()
         };
         let task = app.fetch();
@@ -229,6 +242,7 @@ impl cosmic::Application for AppModel {
         let horizontal = applet.is_horizontal();
         let (icon_size, icon_height) = applet.suggested_size(true);
         let (padding_major, padding_minor) = applet.suggested_padding(true);
+        let mode = self.settings.text_color();
 
         let icon = |svg: &'static [u8]| -> Element<'_, Message> {
             widget::icon(widget::icon::from_svg_bytes(svg).symbolic(true))
@@ -264,7 +278,7 @@ impl cosmic::Application for AppModel {
 
         let mut children: Vec<Element<'_, Message>> = vec![icon(ICON_SVG)];
         if let Some((value, severity)) = self.panel_summary() {
-            children.push(text(value, Some(severity.color())));
+            children.push(text(value, value_color(severity, mode)));
         } else if self.error.is_some() {
             children.push(text("!".into(), None));
         }
@@ -378,20 +392,30 @@ impl cosmic::Application for AppModel {
     fn subscription(&self) -> Subscription<Message> {
         struct RefreshTick;
 
-        Subscription::run_with(std::any::TypeId::of::<RefreshTick>(), |_| {
-            cosmic::iced::stream::channel::<Message>(1, async |mut channel| {
-                use cosmic::iced::futures::SinkExt;
-                let interval = refresh_interval();
-                loop {
-                    tokio::time::sleep(interval).await;
-                    _ = channel.send(Message::Refresh).await;
-                }
-            })
-        })
+        Subscription::batch([
+            Subscription::run_with(std::any::TypeId::of::<RefreshTick>(), |_| {
+                cosmic::iced::stream::channel::<Message>(1, async |mut channel| {
+                    use cosmic::iced::futures::SinkExt;
+                    let interval = refresh_interval();
+                    loop {
+                        tokio::time::sleep(interval).await;
+                        _ = channel.send(Message::Refresh).await;
+                    }
+                })
+            }),
+            // Same as pop-os/cosmic-applets: a saved settings file applies at once.
+            self.core
+                .watch_config::<Settings>(Self::APP_ID)
+                .map(|update| {
+                    settings::report_errors(&update.errors);
+                    Message::SettingsChanged(update.config)
+                }),
+        ])
     }
 
     fn update(&mut self, message: Message) -> app::Task<Message> {
         match message {
+            Message::SettingsChanged(settings) => self.settings = settings,
             Message::Refresh => {
                 if !self.loading {
                     return self.fetch();
