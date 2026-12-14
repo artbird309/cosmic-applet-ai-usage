@@ -5,7 +5,7 @@
 // `~/.config/cosmic/dev.sieben.CosmicAppletAiUsage/v1/`, read with the
 // `CosmicConfigEntry` derive and watched by `Core::watch_config`, so a saved
 // change applies at once. Every key is optional; a missing key keeps its
-// default, so with no files at all the applet looks as it always has.
+// default, so with no files at all the applet shows upstream's single gauge.
 
 use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::CosmicConfigEntry};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,11 @@ pub enum TextColor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, CosmicConfigEntry)]
 #[version = 1]
 pub struct Settings {
+    /// `vendors`: ai-usagebar entry ids, e.g. `["anthropic", "supergrok"]`.
+    /// One chip per vendor in this order. Empty keeps the single gauge.
+    pub vendors: Vec<String>,
+    /// `show_reset`: add the time until reset after each chip's value.
+    pub show_reset: bool,
     /// `text_color`: `"severity"` (default) or `"theme"`.
     pub text_color: String,
 }
@@ -31,6 +36,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            vendors: Vec::new(),
+            show_reset: true,
             text_color: "severity".into(),
         }
     }
@@ -60,6 +67,17 @@ impl Settings {
             _ => TextColor::Severity,
         }
     }
+
+    /// The configured vendor ids, each once, in the order first listed.
+    pub fn vendors(&self) -> Vec<String> {
+        let mut seen = Vec::new();
+        for id in &self.vendors {
+            if !seen.contains(id) {
+                seen.push(id.clone());
+            }
+        }
+        seen
+    }
 }
 
 /// A key that is simply not set is normal; anything else (a file that does
@@ -78,6 +96,7 @@ mod tests {
     fn text_color_parses_and_falls_back_to_severity() {
         let with = |s: &str| Settings {
             text_color: s.into(),
+            ..Settings::default()
         };
         assert_eq!(with("theme").text_color(), TextColor::Theme);
         assert_eq!(with("severity").text_color(), TextColor::Severity);
@@ -87,6 +106,17 @@ mod tests {
     #[test]
     fn defaults_match_the_original_applet() {
         let s = Settings::default();
+        assert!(s.vendors().is_empty());
+        assert!(s.show_reset);
         assert_eq!(s.text_color(), TextColor::Severity);
+    }
+
+    #[test]
+    fn duplicate_vendors_are_dropped() {
+        let s = Settings {
+            vendors: vec!["a".into(), "b".into(), "a".into()],
+            ..Settings::default()
+        };
+        assert_eq!(s.vendors(), ["a", "b"]);
     }
 }

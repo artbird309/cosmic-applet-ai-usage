@@ -13,19 +13,12 @@ use cosmic::prelude::*;
 use cosmic::surface;
 use cosmic::widget::{self, container};
 
-use crate::model::{Entry, Failure, Metric, Report, Section, Severity};
+use crate::icons::vendor_icon;
+use crate::model::{Chip, Entry, Failure, Metric, Report, Section, Severity};
 use crate::settings::{self, Settings, TextColor};
 use crate::usagebar;
 
 const ICON_SVG: &[u8] = include_bytes!("../resources/ai-usage-symbolic.svg");
-
-/// The color for a value, or None for the panel's own text color.
-fn value_color(severity: Severity, mode: TextColor) -> Option<Color> {
-    match (mode, severity) {
-        (TextColor::Theme, Severity::Low) => None,
-        _ => Some(severity.color()),
-    }
-}
 
 /// ai-usagebar caches responses for 60s and recommends a 300s poll for Waybar
 /// to stay clear of vendor rate limits; match that by default.
@@ -39,6 +32,14 @@ fn refresh_interval() -> Duration {
         .unwrap_or(DEFAULT_INTERVAL_SECS)
         .max(MIN_INTERVAL_SECS);
     Duration::from_secs(secs)
+}
+
+/// The color for a value, or None for the panel's own text color.
+fn value_color(severity: Severity, mode: TextColor) -> Option<Color> {
+    match (mode, severity) {
+        (TextColor::Theme, Severity::Low) => None,
+        _ => Some(severity.color()),
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +75,22 @@ impl AppModel {
     /// Compact panel string plus its color, e.g. "14% · 4h 53m".
     fn panel_summary(&self) -> Option<(String, Severity)> {
         self.report.as_ref()?.panel_entry()?.panel_summary()
+    }
+
+    /// One chip per configured vendor; empty when no vendors are configured.
+    fn panel_chips(&self) -> Vec<Chip> {
+        match &self.report {
+            Some(report) => {
+                let vendors = self.settings.vendors();
+                if vendors.is_empty() {
+                    return Vec::new();
+                }
+                // A vertical panel is one icon wide: no room for the reset time.
+                let show_reset = self.settings.show_reset && self.core.applet.is_horizontal();
+                report.chips(&vendors, show_reset)
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -173,7 +190,11 @@ fn block_view<'a>(label: &str, body: &[String]) -> Element<'a, Message> {
 }
 
 fn entry_view<'a>(entry: &Entry) -> Element<'a, Message> {
-    let mut title = widget::Row::new()
+    let mut title = widget::Row::new();
+    if let Some(svg) = vendor_icon(entry.brand()) {
+        title = title.push(widget::icon(widget::icon::from_svg_bytes(svg).symbolic(true)).size(16));
+    }
+    let mut title = title
         .push(widget::text::heading(entry.title().to_string()))
         .align_y(Alignment::Center)
         .spacing(6);
@@ -275,12 +296,42 @@ impl cosmic::Application for AppModel {
                 None => t.into(),
             }
         };
+        let separator = || -> Element<'_, Message> {
+            if horizontal {
+                widget::container(widget::divider::vertical::default())
+                    .height(Length::Fixed(f32::from(icon_size)))
+                    .into()
+            } else {
+                widget::container(widget::divider::horizontal::default())
+                    .width(Length::Fixed(f32::from(icon_size)))
+                    .into()
+            }
+        };
 
+        // The applet's own gauge icon always leads, so the panel item says what
+        // it is; vendor logos follow in chip mode.
         let mut children: Vec<Element<'_, Message>> = vec![icon(ICON_SVG)];
-        if let Some((value, severity)) = self.panel_summary() {
-            children.push(text(value, value_color(severity, mode)));
-        } else if self.error.is_some() {
-            children.push(text("!".into(), None));
+        let chips = self.panel_chips();
+        if chips.is_empty() {
+            if let Some((value, severity)) = self.panel_summary() {
+                children.push(text(value, value_color(severity, mode)));
+            } else if self.error.is_some() {
+                children.push(text("!".into(), None));
+            }
+        } else {
+            for chip in chips {
+                children.push(separator());
+                let color = value_color(chip.severity, mode);
+                if let Some(svg) = vendor_icon(&chip.brand) {
+                    children.push(icon(svg));
+                    children.push(text(chip.text, color));
+                } else if horizontal {
+                    children.push(text(format!("{} {}", chip.label, chip.text), color));
+                } else {
+                    children.push(text(chip.label, None));
+                    children.push(text(chip.text, color));
+                }
+            }
         }
 
         let content: Element<'_, Message> = if horizontal {

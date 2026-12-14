@@ -38,6 +38,43 @@ impl Report {
             .or_else(|| self.entries.iter().find(|e| e.is_ready()))
     }
 
+    /// One panel chip per vendor id in `vendors`, in that order. A vendor that
+    /// is ready shows its usual summary; one that is set up but failing shows
+    /// "!" in the critical color so an expired login is visible on the panel.
+    /// Unknown ids and vendors that were never set up are skipped.
+    pub fn chips(&self, vendors: &[String], show_reset: bool) -> Vec<Chip> {
+        vendors
+            .iter()
+            .filter_map(|id| self.entries.iter().find(|e| &e.id == id))
+            .filter_map(|entry| {
+                let brand = entry.brand().to_string();
+                let label = entry.short_label();
+                if entry.is_ready() {
+                    let (text, severity) = if show_reset {
+                        entry.panel_summary()?
+                    } else {
+                        entry.panel_value()?
+                    };
+                    Some(Chip {
+                        brand,
+                        label,
+                        text,
+                        severity,
+                    })
+                } else if let Failure::Broken(_) = entry.failure() {
+                    Some(Chip {
+                        brand,
+                        label,
+                        text: "!".into(),
+                        severity: Severity::Critical,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn ready(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.is_ready())
     }
@@ -47,12 +84,29 @@ impl Report {
     }
 }
 
+/// A vendor's compact panel item, e.g. brand "anthropic", text "14% · 4h 53m".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    /// ai-usagebar's `brand` slug, e.g. "anthropic"; picks the icon.
+    pub brand: String,
+    /// Shown instead of an icon when there is none, e.g. "cld".
+    pub label: String,
+    pub text: String,
+    pub severity: Severity,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Entry {
     #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub display_name: String,
+    /// Icon slug, e.g. "anthropic"; names a file in resources/vendors.
+    #[serde(default)]
+    pub brand: Option<String>,
+    /// ai-usagebar's short label, e.g. "cld".
+    #[serde(default)]
+    pub short_name: Option<String>,
     #[serde(default)]
     pub plan: Option<String>,
     #[serde(default)]
@@ -74,7 +128,7 @@ impl Entry {
         self.status == "ready" && self.has_content()
     }
 
-    /// A vendor can be "ready" with no gauge at all — OpenRouter reports a
+    /// A vendor can be "ready" with no gauge at all: OpenRouter reports a
     /// balance as a `text` row. Keying readiness off `metrics` alone would
     /// misreport those as failures.
     fn has_content(&self) -> bool {
@@ -90,6 +144,27 @@ impl Entry {
             &self.id
         } else {
             &self.display_name
+        }
+    }
+
+    /// The icon slug, falling back to the vendor id for an older CLI.
+    pub fn brand(&self) -> &str {
+        self.brand
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    /// ai-usagebar's `short_name` (e.g. "cld"), else the name's first letter.
+    pub fn short_label(&self) -> String {
+        match self.short_name.as_deref() {
+            Some(short) if !short.is_empty() => short.to_string(),
+            _ => self
+                .title()
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default(),
         }
     }
 
@@ -119,17 +194,22 @@ impl Entry {
     /// The compact panel string plus the color to draw it in: the first gauge
     /// when there is one, otherwise the first plain value.
     pub fn panel_summary(&self) -> Option<(String, Severity)> {
+        let (value, severity) = self.panel_value()?;
+        match self.first_metric().and_then(Metric::reset_short) {
+            Some(reset) => Some((format!("{value} · {reset}"), severity)),
+            None => Some((value, severity)),
+        }
+    }
+
+    /// Like `panel_summary` but without the reset time, e.g. "14%".
+    pub fn panel_value(&self) -> Option<(String, Severity)> {
         if let Some(metric) = self.first_metric() {
             let value = if metric.value.is_empty() {
                 format!("{}%", metric.percent.round())
             } else {
                 metric.value.clone()
             };
-            let text = match metric.reset_short() {
-                Some(reset) => format!("{value} · {reset}"),
-                None => value,
-            };
-            return Some((text, metric.severity()));
+            return Some((value, metric.severity()));
         }
 
         self.sections.iter().find_map(|section| match section {
@@ -163,7 +243,7 @@ impl Entry {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure<'a> {
-    /// No credentials supplied — the normal state for vendors you do not use.
+    /// No credentials supplied: the normal state for vendors you do not use.
     NotConfigured,
     /// Configured but failing: expired token, network error, API change.
     Broken(&'a str),
@@ -415,6 +495,51 @@ mod tests {
 
         // An entry that failed without saying why is not evidence of breakage.
         assert_eq!(Entry::default().failure(), Failure::NotConfigured);
+    }
+
+    #[test]
+    fn chips_follow_the_configured_order_and_skip_unconfigured() {
+        let raw = r#"{"entries":[
+            {"id":"anthropic","display_name":"Claude","brand":"anthropic","short_name":"cld",
+             "status":"ready",
+             "metrics":[{"value":"14%","percent":14,"severity":"low",
+                         "detail":"Resets in 4h 53m · 2% elapsed"}]},
+            {"id":"openai","display_name":"Codex","status":"error",
+             "error":"io error at /h/.codex/auth.json: No such file or directory"},
+            {"id":"supergrok","display_name":"SuperGrok","status":"ready",
+             "metrics":[{"value":"63%","percent":63,"severity":"mid"}]},
+            {"id":"zai","display_name":"Z.AI","status":"error",
+             "error":"http error: 401 Unauthorized"}
+        ]}"#;
+        let report: Report = serde_json::from_str(raw).unwrap();
+        let ids = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+        let order = ids(&["supergrok", "openai", "nope", "anthropic", "zai"]);
+        let got = |show_reset| {
+            report
+                .chips(&order, show_reset)
+                .into_iter()
+                .map(|c| (c.brand, c.label, c.text, c.severity))
+                .collect::<Vec<_>>()
+        };
+        let chip = |b: &str, l: &str, t: &str, s| (b.to_string(), l.to_string(), t.to_string(), s);
+
+        // Default: the same text as the single gauge, reset time included.
+        assert_eq!(
+            got(true),
+            [
+                chip("supergrok", "S", "63%", Severity::Mid),
+                chip("anthropic", "cld", "14% · 4h 53m", Severity::Low),
+                chip("zai", "Z", "!", Severity::Critical),
+            ]
+        );
+        // show_reset = false: the value alone.
+        assert_eq!(
+            got(false)[1],
+            chip("anthropic", "cld", "14%", Severity::Low)
+        );
+
+        assert!(report.chips(&[], true).is_empty());
     }
 
     #[test]
