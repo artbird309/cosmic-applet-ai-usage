@@ -49,7 +49,9 @@ pub async fn fetch() -> Result<Report, String> {
 
     match parsed {
         Ok(report) => Ok(report),
-        Err(e) if output.status.success() => Err(format!("could not parse ai-usagebar output: {e}")),
+        Err(e) if output.status.success() => {
+            Err(format!("could not parse ai-usagebar output: {e}"))
+        }
         Err(_) => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let msg = stderr.trim();

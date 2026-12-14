@@ -8,8 +8,8 @@ use cosmic::iced::platform_specific::shell::wayland::commands::popup::destroy_po
 use cosmic::iced::window::Id;
 use cosmic::iced::{Alignment, Border, Color, Length, Subscription};
 use cosmic::prelude::*;
-use cosmic::widget::{self, container};
 use cosmic::surface;
+use cosmic::widget::{self, container};
 
 use crate::model::{Entry, Failure, Metric, Report, Section, Severity};
 use crate::usagebar;
@@ -285,12 +285,9 @@ impl cosmic::Application for AppModel {
                             content = content.push(
                                 widget::Column::new()
                                     .push(widget::text::heading(entry.title().to_string()))
-                                    .push(
-                                        widget::text::caption(error.to_string())
-                                            .class(cosmic::theme::Text::Color(
-                                                Severity::Critical.color(),
-                                            )),
-                                    )
+                                    .push(widget::text::caption(error.to_string()).class(
+                                        cosmic::theme::Text::Color(Severity::Critical.color()),
+                                    ))
                                     .spacing(4),
                             );
                         }
@@ -311,9 +308,13 @@ impl cosmic::Application for AppModel {
 
         let actions = widget::Row::new()
             .push(
-                widget::button::standard(if self.loading { "Refreshing…" } else { "Refresh" })
-                    .on_press_maybe((!self.loading).then_some(Message::Refresh))
-                    .width(Length::Fill),
+                widget::button::standard(if self.loading {
+                    "Refreshing…"
+                } else {
+                    "Refresh"
+                })
+                .on_press_maybe((!self.loading).then_some(Message::Refresh))
+                .width(Length::Fill),
             )
             .push(
                 widget::button::suggested("Open TUI")

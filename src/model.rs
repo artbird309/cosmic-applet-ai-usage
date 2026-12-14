@@ -303,7 +303,10 @@ mod tests {
         let report: Report = serde_json::from_str(raw).unwrap();
 
         let entry = &report.entries[0];
-        assert!(entry.is_ready(), "balance-only vendor must not read as failed");
+        assert!(
+            entry.is_ready(),
+            "balance-only vendor must not read as failed"
+        );
         assert_eq!(report.ready().count(), 1);
         assert_eq!(entry.panel_summary().unwrap().0, "$12.34");
         assert_eq!(entry.rows().len(), 2);
