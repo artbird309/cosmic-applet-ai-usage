@@ -15,7 +15,7 @@ DESKTOP_DIR="$PREFIX/share/applications"
 ICON_DIR="$PREFIX/share/icons/hicolor/scalable/apps"
 
 if [[ ! -x "$ROOT/target/release/$BIN_NAME" ]]; then
-    echo "error: $ROOT/target/release/$BIN_NAME not found — run 'cargo build --release' first." >&2
+    echo "error: $ROOT/target/release/$BIN_NAME not found. Run 'cargo build --release' first." >&2
     exit 1
 fi
 
@@ -48,6 +48,7 @@ Installed:
 Next: add it to the panel via
   Settings -> Desktop -> Panel -> Configure panel applets -> Add applet -> "AI Usage"
 
-If it does not appear in that list yet, restart the panel:
-  systemctl --user restart cosmic-panel   # or log out and back in
+If it does not appear in that list yet, or to load a rebuilt binary, remove
+the applet from the panel and add it again, or log out and back in.
+(COSMIC 1.12 has no cosmic-panel systemd user unit to restart.)
 EOF
